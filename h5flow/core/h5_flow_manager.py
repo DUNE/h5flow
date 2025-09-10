@@ -1,7 +1,9 @@
 from tqdm import tqdm
+from collections import defaultdict
 import logging
 import sys
 import numpy as np
+import time
 
 from .. import H5FLOW_MPI
 if H5FLOW_MPI:
@@ -232,16 +234,29 @@ class H5FlowManager(object):
             print(f'Run loop on {self.generator.dset_name}:')
             print('  ' + ' -> '.join([stage.name for stage in self.stages]))
 
+        stage_times = defaultdict(lambda: 0.)
+
         loop_gen = tqdm(self.generator, smoothing=1, ascii=True) if self.rank == 0 else self.generator
         stage_requirements = [[r for stage in self.stages[:i + 1] for r in stage.requires] for i in range(len(self.stages))]
+        t0 = time.time()
         for chunk in loop_gen:
+            t1 = time.time()
+            stage_times['GEN'] += t1 - t0
             cache = dict()
             for i, (stage, requirements) in enumerate(zip(self.stages, stage_requirements)):
                 self.update_cache(cache, self.generator.dset_name, chunk, requirements)
+                stage_t0 = time.time()
                 stage.run(self.generator.dset_name, chunk, cache)
+                stage_times[stage.name] += time.time() - stage_t0
             sys.stdout.flush()
+            t0 = t1
         if H5FLOW_MPI:
             self.comm.barrier()
+
+        prof_data = [{'stage': stage,
+                      'time': stage_times[stage]}
+                     for stage in stage_times]
+        return prof_data
 
     def finish(self):
         '''

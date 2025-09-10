@@ -20,12 +20,22 @@ else:
 
 from .core import H5FlowManager, resources
 import argparse
+import pandas as pd
 import yaml
 from yamlinclude import YamlIncludeConstructor
 YamlIncludeConstructor.add_to_loader_class(loader_class=yaml.FullLoader, base_dir='./')
 
 
-def run(configs, output_filename, input_filename=None, start_position=None, end_position=None, verbose=0, drop=None, nompi=False, compression=None):
+def run(configs,
+        output_filename,
+        input_filename=None,
+        start_position=None,
+        end_position=None,
+        verbose=0,
+        drop=None,
+        nompi=False,
+        compression=None,
+        save_profile=None):
     '''
         Execute a workflow specified by ``config`` writing to ``output_filename``.
 
@@ -77,7 +87,9 @@ def run(configs, output_filename, input_filename=None, start_position=None, end_
             print(f'verbose: {log_level}')
         print('~~~~~~~~~~~~~~\n')
 
-    for iconfig, config in enumerate(configs):
+    prof_data = []
+
+    for iconfig, config_path in enumerate(configs):
         # if running with multiple workflows, use output file for subsequent runs
         if iconfig != 0:
             input_filename = output_filename
@@ -91,14 +103,14 @@ def run(configs, output_filename, input_filename=None, start_position=None, end_
             print('~~~ WORKFLOW ~~~' if len(configs) == 1
                   else f'~~~ WORKFLOW ({iconfig+1}/{len(configs)}) ~~~')
             if verbose > 0:
-                print(f'# {config}')
-                with open(config, 'r') as f:
+                print(f'# {config_path}')
+                with open(config_path, 'r') as f:
                     for line in f.readlines():
                         print(line.strip('\n'))
             else:
-                print(config)
+                print(config_path)
             print('~~~~~~~~~~~~~~~~\n')
-        with open(config, 'r') as f:
+        with open(config_path, 'r') as f:
             config = yaml.load(f, Loader=yaml.FullLoader)
 
         if drop is not None:
@@ -108,14 +120,16 @@ def run(configs, output_filename, input_filename=None, start_position=None, end_
         if rank == 0:
             print('~~~ INIT ~~~')
         manager = H5FlowManager(config, output_filename, input_filename=input_filename,
-                                start_position=start_position, end_position=end_position, compression=compression)
+                                start_position=start_position, end_position=end_position,
+                                compression=compression)
         manager.init()
         if rank == 0:
             print('~~~~~~~~~~~~\n')
 
         if rank == 0:
             print('~~~ RUN ~~~')
-        manager.run()
+        this_prof_data = manager.run()
+        extend_prof_data(prof_data, this_prof_data, config_path)
         if rank == 0:
             print('~~~~~~~~~~~\n')
 
@@ -124,6 +138,16 @@ def run(configs, output_filename, input_filename=None, start_position=None, end_
         manager.finish()
         if rank == 0:
             print('~~~~~~~~~~~~~~\n')
+
+    if save_profile:
+        pd.DataFrame(prof_data).to_csv(save_profile, index=False)
+
+
+def extend_prof_data(prof_data, this_prof_data, config_path):
+    this_prof_data = [{'config': os.path.basename(config_path),
+                       **row}
+                      for row in this_prof_data]
+    prof_data.extend(this_prof_data)
 
 
 def main():
@@ -150,6 +174,8 @@ def main():
                         help='''run h5flow without mpi enabled (can also be disabled by setting H5FLOW_NOMPI)''')
     parser.add_argument('--compression', '-z', type=str, default=None, choices=['gzip', 'lzf'],
                         help='''Compression to apply to datasets''')
+    parser.add_argument('--save_profile',
+                        help='Path of CSV file in which to save performance profiling data')
     args = parser.parse_args()
 
     run(**vars(args))

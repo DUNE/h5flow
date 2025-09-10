@@ -25,5 +25,6 @@ setuptools.setup(name='h5flow',
                      'pyyaml-include<2.0',
                      'tqdm',
                      'pytest',
+                     'pandas',
                  ]
                  )
