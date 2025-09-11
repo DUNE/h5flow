@@ -87,7 +87,7 @@ def run(configs,
             print(f'verbose: {log_level}')
         print('~~~~~~~~~~~~~~\n')
 
-    prof_data = []
+    all_prof_data = []
 
     for iconfig, config_path in enumerate(configs):
         # if running with multiple workflows, use output file for subsequent runs
@@ -121,36 +121,37 @@ def run(configs,
             print('~~~ INIT ~~~')
         manager = H5FlowManager(config, output_filename, input_filename=input_filename,
                                 start_position=start_position, end_position=end_position,
-                                compression=compression)
-        this_prof_data = manager.init()
-        extend_prof_data(prof_data, this_prof_data, config_path, 'INIT')
+                                compression=compression, save_profile=save_profile)
+        prof_data = manager.init()
+        extend_prof_data(all_prof_data, prof_data, config_path, 'INIT')
         if rank == 0:
             print('~~~~~~~~~~~~\n')
 
         if rank == 0:
             print('~~~ RUN ~~~')
-        this_prof_data = manager.run()
-        extend_prof_data(prof_data, this_prof_data, config_path, 'RUN')
+        prof_data = manager.run()
+        extend_prof_data(all_prof_data, prof_data, config_path, 'RUN')
         if rank == 0:
             print('~~~~~~~~~~~\n')
 
         if rank == 0:
             print('~~~ FINISH ~~~')
-        this_prof_data = manager.finish()
-        extend_prof_data(prof_data, this_prof_data, config_path, 'FINISH')
+        prof_data = manager.finish()
+        extend_prof_data(all_prof_data, prof_data, config_path, 'FINISH')
         if rank == 0:
             print('~~~~~~~~~~~~~~\n')
 
     if save_profile:
-        pd.DataFrame(prof_data).to_csv(save_profile, index=False)
+        pd.DataFrame(all_prof_data).to_csv(save_profile, index=False)
 
 
-def extend_prof_data(prof_data, this_prof_data, config_path, phase):
-    this_prof_data = [{'config': os.path.basename(config_path),
-                       'phase': phase,
-                       **row}
-                      for row in this_prof_data]
-    prof_data.extend(this_prof_data)
+def extend_prof_data(all_prof_data, prof_data, config_path, phase):
+    prof_data = [{'config': os.path.basename(config_path),
+                  'phase': phase,
+                  'stage': name,
+                  **data}
+                 for name, data in prof_data.items()]
+    all_prof_data.extend(prof_data)
 
 
 def main():
@@ -180,5 +181,8 @@ def main():
     parser.add_argument('--save_profile',
                         help='Path of CSV file in which to save performance profiling data')
     args = parser.parse_args()
+
+    if args.save_profile:
+        logging.warning('Profiling is enabled. This will cause a moderate slowdown.')
 
     run(**vars(args))

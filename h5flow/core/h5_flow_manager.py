@@ -1,9 +1,12 @@
 from tqdm import tqdm
 from collections import defaultdict
+from contextlib import contextmanager
 import logging
 import sys
 import numpy as np
 import time
+import tracemalloc
+from typing import Optional
 
 from .. import H5FLOW_MPI
 if H5FLOW_MPI:
@@ -37,12 +40,20 @@ class H5FlowManager(object):
 
     '''
 
-    def __init__(self, config, output_filename, input_filename=None, start_position=None, end_position=None, compression=None):
+    def __init__(self,
+                 config,
+                 output_filename,
+                 input_filename=None,
+                 start_position=None,
+                 end_position=None,
+                 compression=None,
+                 save_profile=None):
         self.comm = MPI.COMM_WORLD if H5FLOW_MPI else None
         self.rank = self.comm.Get_rank() if H5FLOW_MPI else 0
         self.size = self.comm.Get_size() if H5FLOW_MPI else 1
 
         self.drop_list = config['flow'].get('drop', list())
+        self.save_profile = save_profile
 
         # set up the data manager
         self.configure_data_manager(output_filename, config, compression=compression)
@@ -210,28 +221,21 @@ class H5FlowManager(object):
             sequence and in that order.
 
         '''
-        times = {} # for profiling
+        prof_data = {}
 
         for classname, resource in resources.items():
-            t0 = time.time()
-            resource.init(self.generator.dset_name)
-            times[resource.classname] = time.time() - t0
+            with self.profiling_to(prof_data, resource.classname):
+                resource.init(self.generator.dset_name)
 
-        t0 = time.time()
-        self.generator.init()
-        times['GEN'] = time.time() - t0
+        with self.profiling_to(prof_data, 'GEN'):
+            self.generator.init()
 
         for stage in self.stages:
-            t0 = time.time()
-            stage.init(self.generator.dset_name)
-            times[stage.name] = time.time() - t0
+            with self.profiling_to(prof_data, stage.name):
+                stage.init(self.generator.dset_name)
 
         if H5FLOW_MPI:
             self.comm.barrier()
-
-        prof_data = [{'stage': stage,
-                      'time': times[stage]}
-                     for stage in times]
 
         return prof_data
 
@@ -248,28 +252,24 @@ class H5FlowManager(object):
             print(f'Run loop on {self.generator.dset_name}:')
             print('  ' + ' -> '.join([stage.name for stage in self.stages]))
 
-        times = defaultdict(lambda: 0.)
+        prof_data = {}
 
         loop_gen = tqdm(self.generator, smoothing=1, ascii=True) if self.rank == 0 else self.generator
         stage_requirements = [[r for stage in self.stages[:i + 1] for r in stage.requires] for i in range(len(self.stages))]
-        t0 = time.time()
+        self.profile_push()
         for chunk in loop_gen:
-            t1 = time.time()
-            times['GEN'] += t1 - t0
+            self.profile_pop(prof_data, 'GEN')
             cache = dict()
             for i, (stage, requirements) in enumerate(zip(self.stages, stage_requirements)):
                 self.update_cache(cache, self.generator.dset_name, chunk, requirements)
-                stage_t0 = time.time()
-                stage.run(self.generator.dset_name, chunk, cache)
-                times[stage.name] += time.time() - stage_t0
+                with self.profiling_to(prof_data, stage.name):
+                    stage.run(self.generator.dset_name, chunk, cache)
             sys.stdout.flush()
-            t0 = t1
+            self.profile_push()
+        self.profile_pop(None)
         if H5FLOW_MPI:
             self.comm.barrier()
 
-        prof_data = [{'stage': stage,
-                      'time': times[stage]}
-                     for stage in times]
         return prof_data
 
     def finish(self):
@@ -279,29 +279,23 @@ class H5FlowManager(object):
             output file.
 
         '''
-        times = {}
+        prof_data = {}
 
-        t0 = time.time()
-        self.generator.finish()
-        times['GEN'] = time.time() - t0
+        with self.profiling_to(prof_data, 'GEN'):
+            self.generator.finish()
 
         if H5FLOW_MPI:
             self.comm.barrier()
         for stage in self.stages:
-            t0 = time.time()
-            stage.finish(self.generator.dset_name)
-            times[stage.name] = time.time() - t0
+            with self.profiling_to(prof_data, stage.name):
+                stage.finish(self.generator.dset_name)
 
         for classname, resource in resources.items():
-            t0 = time.time()
-            resource.finish(self.generator.dset_name)
-            times[resource.classname] = time.time() - t0
+            with self.profiling_to(prof_data, resource.classname):
+                resource.finish(self.generator.dset_name)
 
         self.data_manager.finish()
 
-        prof_data = [{'stage': stage,
-                      'time': times[stage]}
-                     for stage in times]
         return prof_data
 
     def update_cache(self, cache, source_name, source_slice, requirements):
@@ -382,3 +376,41 @@ class H5FlowManager(object):
                           + ('' if not index_only else '(index)') + ' : '
                           + str(e)))
             return None
+
+    def profile_push(self):
+        if self.save_profile:
+            tracemalloc.start()
+            self.profile_t0 = time.time()
+
+    def profile_pop(self, prof_data: Optional[dict] = None,
+                    name: Optional[str] = None):
+        if not self.save_profile:
+            return
+
+        now = time.time()
+        _, peak_mem = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+
+        # this is used when looping over chunks; see run()
+        if prof_data is None:
+            return
+
+        assert name is not None
+
+        row = {'time': now - self.profile_t0,
+               'peak_mem': peak_mem}
+
+        # update with latest chunk
+        if prev := prof_data.get(name):
+            row['time'] += prev['time']
+            row['peak_mem'] = max(row['peak_mem'], prev['peak_mem'])
+
+        prof_data[name] = row
+
+    @contextmanager
+    def profiling_to(self, prof_data: dict, name: str):
+        self.profile_push()
+        try:
+            yield
+        finally:
+            self.profile_pop(prof_data, name)
