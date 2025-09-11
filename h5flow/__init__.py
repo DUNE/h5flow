@@ -122,20 +122,22 @@ def run(configs,
         manager = H5FlowManager(config, output_filename, input_filename=input_filename,
                                 start_position=start_position, end_position=end_position,
                                 compression=compression)
-        manager.init()
+        this_prof_data = manager.init()
+        extend_prof_data(prof_data, this_prof_data, config_path, 'INIT')
         if rank == 0:
             print('~~~~~~~~~~~~\n')
 
         if rank == 0:
             print('~~~ RUN ~~~')
         this_prof_data = manager.run()
-        extend_prof_data(prof_data, this_prof_data, config_path)
+        extend_prof_data(prof_data, this_prof_data, config_path, 'RUN')
         if rank == 0:
             print('~~~~~~~~~~~\n')
 
         if rank == 0:
             print('~~~ FINISH ~~~')
-        manager.finish()
+        this_prof_data = manager.finish()
+        extend_prof_data(prof_data, this_prof_data, config_path, 'FINISH')
         if rank == 0:
             print('~~~~~~~~~~~~~~\n')
 
@@ -143,8 +145,9 @@ def run(configs,
         pd.DataFrame(prof_data).to_csv(save_profile, index=False)
 
 
-def extend_prof_data(prof_data, this_prof_data, config_path):
+def extend_prof_data(prof_data, this_prof_data, config_path, phase):
     this_prof_data = [{'config': os.path.basename(config_path),
+                       'phase': phase,
                        **row}
                       for row in this_prof_data]
     prof_data.extend(this_prof_data)

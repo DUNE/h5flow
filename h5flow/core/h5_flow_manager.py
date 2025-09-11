@@ -210,16 +210,30 @@ class H5FlowManager(object):
             sequence and in that order.
 
         '''
-        for classname, resource in resources.items():
-            resource.init(self.generator.dset_name)
+        times = {} # for profiling
 
+        for classname, resource in resources.items():
+            t0 = time.time()
+            resource.init(self.generator.dset_name)
+            times[resource.classname] = time.time() - t0
+
+        t0 = time.time()
         self.generator.init()
+        times['GEN'] = time.time() - t0
 
         for stage in self.stages:
+            t0 = time.time()
             stage.init(self.generator.dset_name)
+            times[stage.name] = time.time() - t0
 
         if H5FLOW_MPI:
             self.comm.barrier()
+
+        prof_data = [{'stage': stage,
+                      'time': times[stage]}
+                     for stage in times]
+
+        return prof_data
 
     def run(self):
         '''
@@ -234,28 +248,28 @@ class H5FlowManager(object):
             print(f'Run loop on {self.generator.dset_name}:')
             print('  ' + ' -> '.join([stage.name for stage in self.stages]))
 
-        stage_times = defaultdict(lambda: 0.)
+        times = defaultdict(lambda: 0.)
 
         loop_gen = tqdm(self.generator, smoothing=1, ascii=True) if self.rank == 0 else self.generator
         stage_requirements = [[r for stage in self.stages[:i + 1] for r in stage.requires] for i in range(len(self.stages))]
         t0 = time.time()
         for chunk in loop_gen:
             t1 = time.time()
-            stage_times['GEN'] += t1 - t0
+            times['GEN'] += t1 - t0
             cache = dict()
             for i, (stage, requirements) in enumerate(zip(self.stages, stage_requirements)):
                 self.update_cache(cache, self.generator.dset_name, chunk, requirements)
                 stage_t0 = time.time()
                 stage.run(self.generator.dset_name, chunk, cache)
-                stage_times[stage.name] += time.time() - stage_t0
+                times[stage.name] += time.time() - stage_t0
             sys.stdout.flush()
             t0 = t1
         if H5FLOW_MPI:
             self.comm.barrier()
 
         prof_data = [{'stage': stage,
-                      'time': stage_times[stage]}
-                     for stage in stage_times]
+                      'time': times[stage]}
+                     for stage in times]
         return prof_data
 
     def finish(self):
@@ -265,16 +279,30 @@ class H5FlowManager(object):
             output file.
 
         '''
+        times = {}
+
+        t0 = time.time()
         self.generator.finish()
+        times['GEN'] = time.time() - t0
+
         if H5FLOW_MPI:
             self.comm.barrier()
         for stage in self.stages:
+            t0 = time.time()
             stage.finish(self.generator.dset_name)
+            times[stage.name] = time.time() - t0
 
         for classname, resource in resources.items():
+            t0 = time.time()
             resource.finish(self.generator.dset_name)
+            times[resource.classname] = time.time() - t0
 
         self.data_manager.finish()
+
+        prof_data = [{'stage': stage,
+                      'time': times[stage]}
+                     for stage in times]
+        return prof_data
 
     def update_cache(self, cache, source_name, source_slice, requirements):
         '''
